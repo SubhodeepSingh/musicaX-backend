@@ -2,22 +2,36 @@ from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 import yt_dlp
 import requests
+import os
+import tempfile
 
 app = Flask(__name__)
 CORS(app)
 
 # ----------------------------------------
-# HEALTH CHECK (OPTIONAL BUT USEFUL)
+# HELPER: CREATE TEMP COOKIE FILE FROM ENV
+# ----------------------------------------
+def get_cookies_file():
+    cookies = os.environ.get("YTDLP_COOKIES")
+    if not cookies:
+        return None
+
+    tmp = tempfile.NamedTemporaryFile(delete=False)
+    tmp.write(cookies.encode("utf-8"))
+    tmp.close()
+    return tmp.name
+
+
+# ----------------------------------------
+# HEALTH CHECK
 # ----------------------------------------
 @app.route("/", methods=["GET"])
 def health():
-    return jsonify({
-        "status": "MusicaX backend is running"
-    })
+    return jsonify({"status": "MusicaX backend is running"})
 
 
 # ----------------------------------------
-# 1. SEARCH YOUTUBE (STABLE METHOD)
+# 1. SEARCH YOUTUBE
 # ----------------------------------------
 @app.route("/search", methods=["GET"])
 def search_song():
@@ -52,7 +66,7 @@ def search_song():
 
 
 # ----------------------------------------
-# 2. EXTRACT AUDIO STREAM (SAFE VERSION)
+# 2. EXTRACT AUDIO STREAM (COOKIES ENABLED)
 # ----------------------------------------
 @app.route("/audio", methods=["GET"])
 def get_audio():
@@ -61,22 +75,26 @@ def get_audio():
         return jsonify({"error": "Missing video_id"}), 400
 
     url = f"https://www.youtube.com/watch?v={video_id}"
+    cookies_file = get_cookies_file()
 
     ydl_opts = {
         "format": "bestaudio/best",
         "quiet": True,
         "noplaylist": True,
 
-        # 🔑 CRITICAL: prevent worker crash
+        # 🔑 prevent Gunicorn crashes
         "ignoreerrors": True,
         "no_warnings": True,
 
-        # 🔑 Android client workaround
+        # 🍪 cookies from Render env
+        "cookiefile": cookies_file,
+
+        # 📱 Android client workaround
         "extractor_args": {
             "youtube": ["player_client=android"]
         },
 
-        # 🔑 Realistic User-Agent
+        # 🧠 realistic User-Agent
         "http_headers": {
             "User-Agent": (
                 "Mozilla/5.0 (Linux; Android 10; Mobile) "
@@ -87,65 +105,3 @@ def get_audio():
     }
 
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-
-        # If extraction failed or blocked
-        if not info or "url" not in info:
-            return jsonify({
-                "error": "Audio stream unavailable (blocked by YouTube)"
-            }), 200
-
-        return jsonify({
-            "audio_url": info["url"],
-            "title": info.get("title", "")
-        })
-
-    except Exception as e:
-        print("yt-dlp handled error:", e)
-        return jsonify({
-            "error": "Audio extraction failed safely"
-        }), 200
-
-
-# ----------------------------------------
-# 3. PROXY AUDIO STREAM (FOR BROWSER)
-# ----------------------------------------
-@app.route("/proxy", methods=["GET"])
-def proxy_audio():
-    target_url = request.args.get("url")
-    if not target_url:
-        return jsonify({"error": "Missing URL"}), 400
-
-    try:
-        r = requests.get(
-            target_url,
-            stream=True,
-            timeout=10,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Linux; Android 10; Mobile) "
-                    "AppleWebKit/537.36 Chrome/114.0.0.0 "
-                    "Mobile Safari/537.36"
-                )
-            }
-        )
-
-        return Response(
-            r.iter_content(chunk_size=8192),
-            content_type="audio/mpeg",
-            headers={
-                "Accept-Ranges": "bytes"
-            }
-        )
-
-    except Exception as e:
-        print("Proxy error:", e)
-        return jsonify({"error": "Proxy failed"}), 200
-
-
-# ----------------------------------------
-# RUN (LOCAL ONLY)
-# ----------------------------------------
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
