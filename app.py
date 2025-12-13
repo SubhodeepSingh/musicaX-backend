@@ -123,28 +123,38 @@ def proxy_audio():
         return jsonify({"error": "Missing URL"}), 400
 
     try:
+        headers = {}
+        if "Range" in request.headers:
+            headers["Range"] = request.headers["Range"]
+
         r = requests.get(
             target_url,
             stream=True,
-            timeout=10,
-            headers={
-                "User-Agent": (
-                    "Mozilla/5.0 (Linux; Android 10; Mobile) "
-                    "AppleWebKit/537.36 Chrome/114.0.0.0 "
-                    "Mobile Safari/537.36"
-                )
-            }
+            headers=headers,
+            timeout=10
         )
 
-        return Response(
+        response = Response(
             r.iter_content(chunk_size=8192),
-            content_type="audio/mpeg",
-            headers={"Accept-Ranges": "bytes"}
+            status=r.status_code,
+            content_type=r.headers.get("Content-Type", "audio/mpeg")
         )
+
+        # 🔑 Forward critical headers
+        for h in [
+            "Content-Range",
+            "Accept-Ranges",
+            "Content-Length"
+        ]:
+            if h in r.headers:
+                response.headers[h] = r.headers[h]
+
+        return response
 
     except Exception as e:
         print("Proxy error:", e)
         return jsonify({"error": "Proxy failed"}), 200
+
 
 
 # ----------------------------------------
@@ -152,3 +162,4 @@ def proxy_audio():
 # ----------------------------------------
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
+
