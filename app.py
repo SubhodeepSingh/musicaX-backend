@@ -9,7 +9,7 @@ app = Flask(__name__)
 CORS(app)
 
 # ----------------------------------------
-# HELPER: CREATE TEMP COOKIE FILE FROM ENV
+# HELPER: WRITE COOKIES FROM ENV TO FILE
 # ----------------------------------------
 def get_cookies_file():
     cookies = os.environ.get("YTDLP_COOKIES")
@@ -66,7 +66,7 @@ def search_song():
 
 
 # ----------------------------------------
-# 2. EXTRACT AUDIO STREAM (COOKIES ENABLED)
+# 2. EXTRACT AUDIO (COOKIES ENABLED)
 # ----------------------------------------
 @app.route("/audio", methods=["GET"])
 def get_audio():
@@ -81,20 +81,12 @@ def get_audio():
         "format": "bestaudio/best",
         "quiet": True,
         "noplaylist": True,
-
-        # 🔑 prevent Gunicorn crashes
         "ignoreerrors": True,
         "no_warnings": True,
-
-        # 🍪 cookies from Render env
         "cookiefile": cookies_file,
-
-        # 📱 Android client workaround
         "extractor_args": {
             "youtube": ["player_client=android"]
         },
-
-        # 🧠 realistic User-Agent
         "http_headers": {
             "User-Agent": (
                 "Mozilla/5.0 (Linux; Android 10; Mobile) "
@@ -105,3 +97,58 @@ def get_audio():
     }
 
     try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+
+        if not info or "url" not in info:
+            return jsonify({"error": "Audio stream unavailable"}), 200
+
+        return jsonify({
+            "audio_url": info["url"],
+            "title": info.get("title", "")
+        })
+
+    except Exception as e:
+        print("yt-dlp error:", e)
+        return jsonify({"error": "Audio extraction failed safely"}), 200
+
+
+# ----------------------------------------
+# 3. PROXY AUDIO STREAM
+# ----------------------------------------
+@app.route("/proxy", methods=["GET"])
+def proxy_audio():
+    target_url = request.args.get("url")
+    if not target_url:
+        return jsonify({"error": "Missing URL"}), 400
+
+    try:
+        r = requests.get(
+            target_url,
+            stream=True,
+            timeout=10,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Linux; Android 10; Mobile) "
+                    "AppleWebKit/537.36 Chrome/114.0.0.0 "
+                    "Mobile Safari/537.36"
+                )
+            }
+        )
+
+        return Response(
+            r.iter_content(chunk_size=8192),
+            content_type="audio/mpeg",
+            headers={"Accept-Ranges": "bytes"}
+        )
+
+    except Exception as e:
+        print("Proxy error:", e)
+        return jsonify({"error": "Proxy failed"}), 200
+
+
+# ----------------------------------------
+# RUN (LOCAL ONLY)
+# ----------------------------------------
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000)
